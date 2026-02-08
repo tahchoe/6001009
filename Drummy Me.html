@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ghost Edition - Modulation Lab</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.all.min.js"></script>
+    <style>
+        :root { --808-red: #ff4b2b; --808-orange: #ffb400; --bg: #0d0d0f; }
+        body { background: var(--bg); color: #e0e0e0; font-family: 'Courier New', monospace; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .chassis { background: #1c1c1e; padding: 25px; border-radius: 12px; border: 1px solid #333; box-shadow: 0 40px 80px rgba(0,0,0,1); width: 1300px; }
+        
+        .master-strip { display: flex; gap: 10px; align-items: center; margin-bottom: 25px; background: #000; padding: 15px; border-radius: 5px; border-top: 2px solid var(--808-orange); }
+        .master-fx { display: flex; gap: 10px; border-left: 1px solid #333; padding-left: 15px; }
+        
+        .track { display: flex; align-items: center; margin-bottom: 8px; gap: 10px; background: #252529; padding: 10px; border-radius: 6px; }
+        .label { width: 120px; font-size: 0.6rem; font-weight: bold; color: #fff; letter-spacing: 1px; text-transform: uppercase; }
+        
+        .steps { display: flex; gap: 3px; }
+        .step { width: 22px; height: 35px; background: #3a3a3e; cursor: pointer; border-radius: 2px; border-bottom: 5px solid #111; }
+        .step:nth-child(4n+1) { background: #4a4a4e; }
+        
+        .track-0 .step.active { background: #ff4b2b; box-shadow: 0 0 15px rgba(255, 75, 43, 0.5); }
+        .track-1 .step.active { background: #ffb400; box-shadow: 0 0 15px rgba(255, 180, 0, 0.5); }
+        .track-2 .step.active { background: #00ffcc; box-shadow: 0 0 15px rgba(0, 255, 204, 0.5); }
+        .track-3 .step.active { background: #9d50bb; box-shadow: 0 0 15px rgba(157, 80, 187, 0.5); }
+        .track-4 .step.active { background: #2196f3; box-shadow: 0 0 15px rgba(33, 150, 243, 0.5); }
+        .track-5 .step.active { background: #e91e63; box-shadow: 0 0 15px rgba(233, 30, 99, 0.5); }
+        .track-6 .step.active { background: #4caf50; box-shadow: 0 0 15px rgba(76, 175, 80, 0.5); }
+        .track-7 .step.active { background: #ffeb3b; box-shadow: 0 0 15px rgba(255, 235, 59, 0.5); }
+
+        .step.playing { border: 1px solid #fff; filter: brightness(1.8); }
+        .btn-group { display: flex; gap: 4px; }
+        .mute-btn, .solo-btn { width: 28px; height: 28px; font-size: 10px; font-weight: bold; cursor: pointer; border: none; border-radius: 4px; background: #444; color: #fff; }
+        .mute-btn.active-mute { background: #fff; color: #000; }
+        .solo-btn.active-solo { background: var(--808-orange); color: #000; }
+        
+        .knob-container { display: flex; flex-direction: column; align-items: center; font-size: 0.45rem; min-width: 85px; color: #ffffff; text-transform: uppercase; font-weight: bold; }
+        input[type="range"] { width: 80px; cursor: pointer; accent-color: var(--808-red); }
+        
+        button { padding: 8px 12px; font-weight: bold; cursor: pointer; border: none; border-radius: 3px; font-size: 0.6rem; }
+        .btn-play { background: var(--808-orange); color: #000; }
+        .btn-stop { background: #222; color: #fff; }
+        .btn-preset { background: #333; color: #00ffcc; border: 1px solid #444; }
+        .btn-rand { background: #444; color: #fff; }
+        .btn-undo { background: #222; color: #fff; border: 1px solid #555; }
+        .btn-clear { background: #800; color: #fff; }
+    </style>
+</head>
+<body>
+
+    <div class="chassis">
+        <div class="master-strip">
+            <button class="btn-play" onclick="togglePlayStop()" id="mainPlayBtn">INVOKE</button>
+            <button class="btn-stop" onclick="stopSequencer()">SILENCE</button>
+            <button class="btn-clear" onclick="clearAll()">CLEAR</button>
+            <button class="btn-rand" onclick="randomizeAll()">RANDOMIZE</button>
+            <button class="btn-preset" onclick="applyPreset('latin')">LATIN</button>
+            <button class="btn-preset" onclick="applyPreset('african')">AFRICAN</button>
+            <button class="btn-undo" onclick="restoreState()">RESTORE</button>
+
+            <div style="font-size: 0.6rem; color: #fff; font-weight: bold; margin-left: 10px;">BPM <input type="number" id="bpm" value="120" style="width:40px; background:#111; color:var(--808-orange); border:none;"></div>
+            
+            <div class="master-fx">
+                <div class="knob-container">GLOBAL HPF<input type="range" id="masterCutoff" min="20" max="8000" step="1" value="20"></div>
+                <div class="knob-container">GLOBAL RES<input type="range" id="masterRes" min="0" max="25" step="0.1" value="0.1"></div>
+                <div class="knob-container">VOID<input type="range" id="globalReverb" min="0" max="0.9" step="0.05" value="0.15"></div>
+            </div>
+            
+            <button onclick="toggleRecord()" id="recordBtn" style="background:#333; color:var(--808-red); font-size: 0.6rem; margin-left:auto;">CAPTURE MP3</button>
+        </div>
+        <div id="sequencer"></div>
+    </div>
+
+    <script>
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const masterBus = audioCtx.createGain();
+        const masterFilter = audioCtx.createBiquadFilter();
+        masterFilter.type = "highpass";
+        masterFilter.frequency.value = 20;
+        masterFilter.Q.value = 0.1;
+        
+        masterBus.connect(masterFilter);
+        masterFilter.connect(audioCtx.destination);
+
+        const reverbNode = audioCtx.createConvolver();
+        const reverbGain = audioCtx.createGain();
+        const irLength = audioCtx.sampleRate * 2;
+        const impulse = audioCtx.createBuffer(2, irLength, audioCtx.sampleRate);
+        for (let i = 0; i < irLength; i++) {
+            let decay = Math.exp(-i / (audioCtx.sampleRate * 0.5));
+            impulse.getChannelData(0)[i] = (Math.random() * 2 - 1) * decay;
+            impulse.getChannelData(1)[i] = (Math.random() * 2 - 1) * decay;
+        }
+        reverbNode.buffer = impulse;
+        reverbGain.gain.value = 0.15;
+        masterFilter.connect(reverbNode);
+        reverbNode.connect(reverbGain);
+        reverbGain.connect(audioCtx.destination);
+
+        const tracks = ['CARBON_THUMP', 'VELVET_STRIKE', 'NEON_FRACTURE', 'STATIC_PULSE', 'QUARTZ_DENSITY', 'OBSIDIAN_RING', 'WOOD_BLOCK', 'SILVER_JINGLE'];
+        let state = tracks.map(() => ({ 
+            steps: new Array(16).fill(false), 
+            vol: 0.7, 
+            cutoff: 20, 
+            res: 1, 
+            mod: 0, 
+            pan: 0,
+            muted: false, 
+            soloed: false 
+        }));
+
+        let prevState = null;
+        const sequencerEl = document.getElementById('sequencer');
+        
+        tracks.forEach((name, i) => {
+            const tr = document.createElement('div');
+            tr.className = `track track-${i}`;
+            tr.innerHTML = `
+                <div class="label">${name}</div>
+                <div class="btn-group">
+                    <button class="mute-btn" id="mute-${i}" onclick="toggleMute(${i})">X</button>
+                    <button class="solo-btn" id="solo-${i}" onclick="toggleSolo(${i})">S</button>
+                </div>
+                <div class="steps" id="steps-${i}"></div>
+                <div class="knob-container">DRIVE<input type="range" id="vol-${i}" oninput="state[${i}].vol = this.value" min="0" max="1" step="0.01" value="0.7"></div>
+                <div class="knob-container">MORPH<input type="range" id="morph-${i}" oninput="state[${i}].cutoff = this.value" min="20" max="5000" step="1" value="20"></div>
+                <div class="knob-container">PEAK<input type="range" id="res-${i}" oninput="state[${i}].res = this.value" min="0" max="30" step="0.1" value="1"></div>
+                <div class="knob-container">WARP<input type="range" id="mod-${i}" oninput="state[${i}].mod = this.value" min="0" max="1" step="0.01" value="0"></div>
+                <div class="knob-container">PAN<input type="range" id="pan-${i}" oninput="state[${i}].pan = this.value" min="-1" max="1" step="0.01" value="0"></div>
+            `;
+            sequencerEl.appendChild(tr);
+            for(let s=0; s<16; s++) {
+                const step = document.createElement('div');
+                step.className = 'step';
+                step.onclick = () => { state[i].steps[s] = !state[i].steps[s]; step.classList.toggle('active'); };
+                document.getElementById(`steps-${i}`).appendChild(step);
+            }
+        });
+
+        function clearAll() {
+            prevState = JSON.parse(JSON.stringify(state));
+            state.forEach((t, i) => {
+                t.steps = new Array(16).fill(false);
+                t.cutoff = 20; t.res = 1; t.mod = 0; t.pan = 0;
+                updateTrackUI(i);
+            });
+        }
+
+        function applyPreset(type) {
+            prevState = JSON.parse(JSON.stringify(state));
+            const patterns = {
+                latin: [[1,0,0,0,0,0,1,0,0,0,1,0,0,0,0,0],[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0],[1,0,0,1,0,0,1,0,0,1,0,0,1,0,1,0],[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],[0,0,1,0,0,0,1,0,0,0,1,0,0,0,1,0],[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0],[0,0,1,0,0,1,0,1,0,0,1,0,1,0,0,0],[1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0]],
+                african: [[1,0,0,0,0,0,0,0,1,0,1,0,0,0,0,0],[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0],[1,0,0,1,0,1,0,0,1,0,0,1,0,1,0,0],[1,0,1,1,0,1,1,0,1,1,0,1,1,0,1,1],[0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0],[1,0,1,0,1,0,1,0,1,0,1,1,0,1,0,1],[0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0],[0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1]]
+            };
+            state.forEach((t, i) => {
+                t.steps = patterns[type][i].map(v => v === 1);
+                t.pan = (i % 2 === 0) ? -0.3 : 0.3;
+                updateTrackUI(i);
+            });
+        }
+
+        function randomizeAll() {
+            prevState = JSON.parse(JSON.stringify(state));
+            state.forEach((t, i) => {
+                t.steps = t.steps.map((_, s) => {
+                    let prob = 0.1;
+                    if (i === 0) prob = (s % 4 === 0) ? 0.8 : 0.1;
+                    if (i === 1 || i === 2) prob = (s === 4 || s === 12) ? 0.7 : 0.05;
+                    if (i === 3 || i === 7) prob = (s % 2 === 0) ? 0.6 : 0.2;
+                    return Math.random() < prob;
+                });
+                t.mod = Math.random() * 0.8;
+                t.pan = (Math.random() * 1.6) - 0.8;
+                updateTrackUI(i);
+            });
+        }
+
+        function restoreState() {
+            if (!prevState) return;
+            state = JSON.parse(JSON.stringify(prevState));
+            state.forEach((_, i) => updateTrackUI(i));
+        }
+
+        function updateTrackUI(i) {
+            const t = state[i];
+            const stepEls = document.getElementById(`steps-${i}`).children;
+            for(let s=0; s<16; s++) stepEls[s].classList.toggle('active', t.steps[s]);
+            document.getElementById(`mod-${i}`).value = t.mod;
+            document.getElementById(`pan-${i}`).value = t.pan;
+            document.getElementById(`vol-${i}`).value = t.vol;
+            document.getElementById(`morph-${i}`).value = t.cutoff;
+            document.getElementById(`res-${i}`).value = t.res;
+        }
+
+        document.getElementById('masterCutoff').oninput = (e) => masterFilter.frequency.value = e.target.value;
+        document.getElementById('masterRes').oninput = (e) => masterFilter.Q.value = e.target.value;
+        document.getElementById('globalReverb').oninput = (e) => reverbGain.gain.value = e.target.value;
+
+        function toggleMute(i) { state[i].muted = !state[i].muted; document.getElementById(`mute-${i}`).classList.toggle('active-mute', state[i].muted); }
+        function toggleSolo(i) { state[i].soloed = !state[i].soloed; document.getElementById(`solo-${i}`).classList.toggle('active-solo', state[i].soloed); }
+        function anyTrackSoloed() { return state.some(t => t.soloed); }
+
+        function trigger808(type, i) {
+            if (anyTrackSoloed() ? !state[i].soloed : state[i].muted) return;
+            const now = audioCtx.currentTime;
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = "highpass";
+            filter.frequency.setValueAtTime(state[i].cutoff, now);
+            filter.Q.value = state[i].res;
+            const panner = audioCtx.createStereoPanner();
+            panner.pan.setValueAtTime(state[i].pan, now);
+            const trackGain = audioCtx.createGain();
+            trackGain.gain.setValueAtTime(state[i].vol, now);
+            filter.connect(panner); panner.connect(trackGain); trackGain.connect(masterBus);
+            const modAmt = state[i].mod * 1000;
+
+            if (type === 'CARBON_THUMP') {
+                const osc = audioCtx.createOscillator(); const env = audioCtx.createGain();
+                osc.frequency.setValueAtTime(160, now);
+                osc.frequency.exponentialRampToValueAtTime(40 + modAmt, now + 0.1 + (state[i].mod * 0.4));
+                env.gain.setValueAtTime(1, now); env.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+                osc.connect(env); env.connect(filter); osc.start(); osc.stop(now + 0.5);
+            } 
+            else if (type === 'WOOD_BLOCK') {
+                const osc = audioCtx.createOscillator(); osc.type = 'triangle';
+                osc.frequency.setValueAtTime(800 + modAmt, now);
+                osc.frequency.linearRampToValueAtTime(100, now + 0.05);
+                const env = audioCtx.createGain(); env.gain.setValueAtTime(0.5, now);
+                env.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+                osc.connect(env); env.connect(filter); osc.start(); osc.stop(now + 0.05);
+            }
+            else if (type === 'SILVER_JINGLE') {
+                for(let j=0; j<4; j++){
+                    const osc = audioCtx.createOscillator(); osc.type = 'square';
+                    osc.frequency.setValueAtTime(8000 + (j*1000), now);
+                    osc.frequency.linearRampToValueAtTime(8000 - modAmt, now + 0.04);
+                    const env = audioCtx.createGain(); env.gain.setValueAtTime(0.1, now);
+                    env.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+                    osc.connect(env); env.connect(filter); osc.start(); osc.stop(now + 0.04);
+                }
+            }
+            else if (type === 'VELVET_STRIKE' || type === 'NEON_FRACTURE') {
+                const noise = audioCtx.createBufferSource();
+                const buffer = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.2, audioCtx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let j = 0; j < data.length; j++) data[j] = Math.random() * 2 - 1;
+                noise.buffer = buffer;
+                const noiseFilter = audioCtx.createBiquadFilter(); noiseFilter.type = "bandpass";
+                noiseFilter.frequency.setValueAtTime(type === 'VELVET_STRIKE' ? 1200 : 800, now);
+                noiseFilter.frequency.linearRampToValueAtTime(20 + modAmt, now + 0.2);
+                const env = audioCtx.createGain(); env.gain.setValueAtTime(1, now);
+                env.gain.exponentialRampToValueAtTime(0.001, now + (type === 'VELVET_STRIKE' ? 0.2 : 0.4));
+                noise.connect(noiseFilter); noiseFilter.connect(env); env.connect(filter); noise.start();
+            }
+            else {
+                const freqs = [263, 400, 421, 474, 587, 845];
+                freqs.forEach(f => {
+                    const osc = audioCtx.createOscillator(); osc.type = "square";
+                    osc.frequency.setValueAtTime(type === 'OBSIDIAN_RING' ? f : f * 9, now);
+                    osc.frequency.exponentialRampToValueAtTime((type === 'OBSIDIAN_RING' ? f : f * 9) + modAmt, now + 0.3);
+                    const env = audioCtx.createGain(); env.gain.setValueAtTime(0.2, now);
+                    env.gain.exponentialRampToValueAtTime(0.001, now + (type === 'QUARTZ_DENSITY' ? 0.4 : 0.08));
+                    osc.connect(env); env.connect(filter); osc.start(); osc.stop(now + 0.6);
+                });
+            }
+        }
+
+        let currentStep = 0, isPlaying = false, timer;
+        function nextStep() {
+            const bpm = document.getElementById('bpm').value;
+            document.querySelectorAll('.step').forEach(s => s.classList.remove('playing'));
+            tracks.forEach((name, i) => {
+                const el = document.getElementById(`steps-${i}`).children[currentStep];
+                el.classList.add('playing');
+                if (state[i].steps[currentStep]) trigger808(name, i);
+            });
+            currentStep = (currentStep + 1) % 16;
+            timer = setTimeout(nextStep, (60000 / bpm) / 4);
+        }
+
+        function togglePlayStop() { isPlaying ? stopSequencer() : startSequencer(); }
+        function startSequencer() { if(!isPlaying) { isPlaying = true; audioCtx.resume(); nextStep(); document.getElementById('mainPlayBtn').textContent = "PAUSE"; } }
+        function stopSequencer() { isPlaying = false; clearTimeout(timer); currentStep = 0; document.querySelectorAll('.step').forEach(s => s.classList.remove('playing')); document.getElementById('mainPlayBtn').textContent = "INVOKE"; }
+
+        window.addEventListener('keydown', (e) => { if (e.code === "Space") { e.preventDefault(); togglePlayStop(); } });
+
+        // MP3 Recording Logic
+        let mediaRecorder;
+        let isRecording = false;
+        let audioChunks = [];
+
+        async function toggleRecord() {
+            if (isRecording) {
+                isRecording = false;
+                mediaRecorder.stop();
+                document.getElementById('recordBtn').textContent = "CAPTURE MP3";
+                document.getElementById('recordBtn').style.background = "#333";
+            } else {
+                audioChunks = [];
+                const dest = audioCtx.createMediaStreamDestination();
+                // Connect both main signal and reverb to recording destination
+                masterFilter.connect(dest);
+                reverbGain.connect(dest);
+                
+                mediaRecorder = new MediaRecorder(dest.stream);
+                mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+                
+                mediaRecorder.onstop = async () => {
+                    const blob = new Blob(audioChunks, { type: 'audio/wav' });
+                    const arrayBuffer = await blob.arrayBuffer();
+                    const audioData = await audioCtx.decodeAudioData(arrayBuffer);
+                    
+                    // Encode to MP3 using lamejs
+                    const mp3Data = encodeMP3(audioData);
+                    const mp3Blob = new Blob(mp3Data, { type: 'audio/mp3' });
+                    const url = URL.createObjectURL(mp3Blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'ghost-modulation-lab.mp3';
+                    a.click();
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+                document.getElementById('recordBtn').textContent = "STOP & EXPORT";
+                document.getElementById('recordBtn').style.background = "#ff0000";
+                if(!isPlaying) startSequencer();
+            }
+        }
+
+        function encodeMP3(audioBuffer) {
+            const channels = 2; 
+            const sampleRate = audioBuffer.sampleRate;
+            const mp3encoder = new lamejs.Mp3Encoder(channels, sampleRate, 128);
+            const mp3Data = [];
+
+            const left = audioBuffer.getChannelData(0);
+            const right = audioBuffer.getChannelData(1);
+            
+            // Convert Float32 to Int16
+            const lInt = new Int16Array(left.length);
+            const rInt = new Int16Array(right.length);
+            for (let i = 0; i < left.length; i++) {
+                lInt[i] = left[i] < 0 ? left[i] * 0x8000 : left[i] * 0x7FFF;
+                rInt[i] = right[i] < 0 ? right[i] * 0x8000 : right[i] * 0x7FFF;
+            }
+
+            const sampleBlockSize = 1152;
+            for (let i = 0; i < lInt.length; i += sampleBlockSize) {
+                const lChunk = lInt.subarray(i, i + sampleBlockSize);
+                const rChunk = rInt.subarray(i, i + sampleBlockSize);
+                const mp3buf = mp3encoder.encodeBuffer(lChunk, rChunk);
+                if (mp3buf.length > 0) mp3Data.push(mp3buf);
+            }
+            
+            const end = mp3encoder.flush();
+            if (end.length > 0) mp3Data.push(end);
+            return mp3Data;
+        }
+    </script>
+</body>
+</html>

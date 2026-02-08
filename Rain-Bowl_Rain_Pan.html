@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rain-bowl Orchestrator (Spatial Panning)</title>
+    <style>
+        :root { --bg: #0b0e14; --panel: #1a1f26; --accent: #00d2ff; --text: #e0e6ed; --bowl: #00d2ff; --plate: #d4a373; --cup: #a2d2ff; }
+        body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Segoe UI', sans-serif; display: flex; height: 100vh; overflow: hidden; }
+        
+        #panel { 
+            width: 320px; background: var(--panel); border-right: 1px solid #2d333b; 
+            padding: 20px; display: flex; flex-direction: column; gap: 12px; z-index: 10;
+            box-shadow: 10px 0 30px rgba(0,0,0,0.5); overflow-y: auto;
+        }
+        h1 { font-size: 24px; margin: 0; color: var(--accent); text-shadow: 0 0 10px rgba(0,210,255,0.3); }
+        .instruction { font-size: 0.8rem; opacity: 0.6; margin-bottom: 10px; border-bottom: 1px solid #333; padding-bottom: 10px; }
+        
+        .control-block { background: rgba(0,0,0,0.2); padding: 12px; border-radius: 10px; border-left: 4px solid transparent; }
+        .block-bowl { border-left-color: var(--bowl); }
+        .block-plate { border-left-color: var(--plate); }
+        .block-cup { border-left-color: var(--cup); }
+
+        .label-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        label { font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; }
+        
+        input[type="range"] { width: 100%; cursor: pointer; accent-color: var(--accent); margin-top: 5px; }
+        
+        button { background: var(--accent); border: none; padding: 14px; color: #000; font-weight: 800; border-radius: 6px; cursor: pointer; transition: 0.3s; }
+        button:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,210,255,0.4); }
+
+        #stage { flex-grow: 1; position: relative; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="panel">
+        <h1>Rain-bowl</h1>
+        <p class="instruction">X = Panning | Y = Pitch</p>
+        
+        <button id="powerBtn">START ORCHESTRA</button>
+
+        <div class="control-block">
+            <label>Rain Intensity</label>
+            <input type="range" id="intensity" min="0" max="100" value="20">
+        </div>
+
+        <div class="control-block block-bowl">
+            <div class="label-row"><label>Metallic Bowls</label></div>
+            <label style="font-size: 9px; opacity: 0.5;">Count</label>
+            <input type="range" id="count0" min="0" max="10" value="3">
+            <label style="font-size: 9px; opacity: 0.5;">Volume</label>
+            <input type="range" id="vol0" min="0" max="100" value="70">
+        </div>
+
+        <div class="control-block block-plate">
+            <div class="label-row"><label>Wooden Plates</label></div>
+            <label style="font-size: 9px; opacity: 0.5;">Count</label>
+            <input type="range" id="count1" min="0" max="10" value="3">
+            <label style="font-size: 9px; opacity: 0.5;">Volume</label>
+            <input type="range" id="vol1" min="0" max="100" value="50">
+        </div>
+
+        <div class="control-block block-cup">
+            <div class="label-row"><label>Plucked Cups</label></div>
+            <label style="font-size: 9px; opacity: 0.5;">Count</label>
+            <input type="range" id="count2" min="0" max="10" value="3">
+            <label style="font-size: 9px; opacity: 0.5;">Volume</label>
+            <input type="range" id="vol2" min="0" max="100" value="60">
+        </div>
+
+        <div class="control-block">
+            <label>Reverb Space</label>
+            <input type="range" id="reverbLevel" min="0" max="100" value="40">
+        </div>
+    </div>
+
+    <div id="stage">
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const powerBtn = document.getElementById('powerBtn');
+        
+        const sliders = {
+            intensity: document.getElementById('intensity'),
+            reverb: document.getElementById('reverbLevel'),
+            counts: [document.getElementById('count0'), document.getElementById('count1'), document.getElementById('count2')],
+            volumes: [document.getElementById('vol0'), document.getElementById('vol1'), document.getElementById('vol2')]
+        };
+
+        let audioCtx, reverbNode, mainGain;
+        let isRunning = false;
+        let objects = [];
+        let rain = [];
+        let dragging = null;
+
+        async function initAudio() {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            mainGain = audioCtx.createGain();
+            reverbNode = audioCtx.createConvolver();
+            updateReverb();
+            mainGain.connect(reverbNode);
+            reverbNode.connect(audioCtx.destination);
+            mainGain.connect(audioCtx.destination);
+        }
+
+        function updateReverb() {
+            if (!audioCtx) return;
+            const len = (sliders.reverb.value / 100) * 4 + 0.1;
+            const rate = audioCtx.sampleRate;
+            const buffer = audioCtx.createBuffer(2, rate * len, rate);
+            for (let c = 0; c < 2; c++) {
+                const data = buffer.getChannelData(c);
+                for (let i = 0; i < data.length; i++) {
+                    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (rate * (len / 4)));
+                }
+            }
+            reverbNode.buffer = buffer;
+        }
+
+        function playSound(freq, type, xPos) {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            const f = audioCtx.createBiquadFilter();
+            
+            // NEW: CREATE PANNER NODE
+            const panner = audioCtx.createStereoPanner();
+            // Map X position (0 to canvas.width) to Panning (-1 to 1)
+            const panValue = (xPos / canvas.width) * 2 - 1;
+            panner.pan.setValueAtTime(panValue, audioCtx.currentTime);
+
+            const volMultiplier = sliders.volumes[type].value / 100;
+
+            if (type === 0) { // METAL BOWL
+                osc.type = 'sine';
+                f.type = 'bandpass';
+                f.frequency.value = freq;
+                f.Q.value = 80;
+                g.gain.setValueAtTime(0.4 * volMultiplier, audioCtx.currentTime);
+                g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.5);
+            } 
+            else if (type === 1) { // WOOD PLATE
+                osc.type = 'triangle';
+                f.type = 'lowpass';
+                f.frequency.value = 1200;
+                g.gain.setValueAtTime(0.8 * volMultiplier, audioCtx.currentTime);
+                g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+            } 
+            else { // PLUCKED CUP
+                osc.type = 'square';
+                f.type = 'lowpass';
+                f.frequency.value = freq * 2;
+                g.gain.setValueAtTime(0.25 * volMultiplier, audioCtx.currentTime);
+                g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.8);
+            }
+
+            osc.frequency.value = freq;
+            
+            // Routing: OSC -> FILTER -> GAIN -> PANNER -> MAIN
+            osc.connect(f); 
+            f.connect(g); 
+            g.connect(panner); 
+            panner.connect(mainGain);
+
+            osc.start(); 
+            osc.stop(audioCtx.currentTime + 2);
+        }
+
+        function syncObjects() {
+            const newObjects = [];
+            const colors = ['#00d2ff', '#d4a373', '#a2d2ff'];
+            
+            sliders.counts.forEach((slider, type) => {
+                const count = parseInt(slider.value);
+                const existing = objects.filter(o => o.type === type);
+                
+                for (let i = 0; i < count; i++) {
+                    if (existing[i]) {
+                        newObjects.push(existing[i]);
+                    } else {
+                        newObjects.push({
+                            x: 50 + Math.random() * (canvas.width - 100),
+                            y: 100 + Math.random() * (canvas.height - 200),
+                            type: type,
+                            size: 25 + Math.random() * 10,
+                            color: colors[type],
+                            hit: 0
+                        });
+                    }
+                }
+            });
+            objects = newObjects;
+        }
+
+        function draw() {
+            ctx.fillStyle = '#0b0e14';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            objects.forEach(o => {
+                ctx.beginPath();
+                ctx.strokeStyle = o.color;
+                ctx.lineWidth = o.hit > 0 ? 5 : 2;
+                ctx.shadowBlur = o.hit > 0 ? 20 : 0;
+                ctx.shadowColor = o.color;
+
+                if (o.type === 0) ctx.arc(o.x, o.y, o.size, 0, Math.PI); // Bowl
+                else if (o.type === 1) { // Plate
+                    ctx.moveTo(o.x - o.size, o.y); 
+                    ctx.lineTo(o.x + o.size, o.y);
+                    ctx.lineTo(o.x + o.size, o.y + 5);
+                    ctx.lineTo(o.x - o.size, o.y + 5);
+                    ctx.closePath();
+                }
+                else { // Cup
+                    ctx.moveTo(o.x - o.size/2, o.y);
+                    ctx.lineTo(o.x + o.size/2, o.y);
+                    ctx.lineTo(o.x + o.size/3, o.y + o.size);
+                    ctx.lineTo(o.x - o.size/3, o.y + o.size);
+                    ctx.closePath();
+                }
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+                
+                if (o.hit > 0) {
+                    ctx.fillStyle = o.color + '44';
+                    ctx.fill();
+                    o.hit--;
+                }
+            });
+
+            if (Math.random() * 100 < sliders.intensity.value) {
+                rain.push({ x: Math.random() * canvas.width, y: -20, s: 9 + Math.random() * 5 });
+            }
+
+            for (let i = rain.length - 1; i >= 0; i--) {
+                let r = rain[i]; r.y += r.s;
+                ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+                ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x, r.y + 15); ctx.stroke();
+
+                objects.forEach(o => {
+                    const hitX = r.x > o.x - o.size && r.x < o.x + o.size;
+                    const hitY = r.y > o.y - 10 && r.y < o.y + 10;
+                    if (hitX && hitY) {
+                        const pitch = ((canvas.height - o.y) / canvas.height) * 3000 + 100;
+                        // PASS X POSITION FOR PANNING
+                        playSound(pitch, o.type, o.x);
+                        o.hit = 15;
+                        rain.splice(i, 1);
+                    }
+                });
+                if (r.y > canvas.height) rain.splice(i, 1);
+            }
+            requestAnimationFrame(draw);
+        }
+
+        canvas.addEventListener('mousedown', e => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+            dragging = objects.find(o => Math.hypot(o.x - mx, o.y - my) < o.size + 20);
+        });
+        window.addEventListener('mousemove', e => {
+            if (dragging) {
+                const rect = canvas.getBoundingClientRect();
+                dragging.x = e.clientX - rect.left;
+                dragging.y = e.clientY - rect.top;
+            }
+        });
+        window.addEventListener('mouseup', () => dragging = null);
+        
+        powerBtn.addEventListener('click', () => {
+            if (!isRunning) {
+                initAudio(); draw();
+                powerBtn.innerText = "ORCHESTRA ACTIVE";
+                powerBtn.style.background = "#00ff88";
+                isRunning = true;
+            }
+        });
+
+        sliders.counts.forEach(s => s.addEventListener('input', syncObjects));
+        sliders.reverb.addEventListener('input', updateReverb);
+        
+        window.addEventListener('resize', () => {
+            canvas.width = document.getElementById('stage').clientWidth;
+            canvas.height = document.getElementById('stage').clientHeight;
+            syncObjects();
+        });
+
+        canvas.width = window.innerWidth - 320;
+        canvas.height = window.innerHeight;
+        syncObjects();
+    </script>
+</body>
+</html>

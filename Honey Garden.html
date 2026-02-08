@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+        body { 
+            margin: 0; display: flex; background: #02040a;
+            font-family: 'Inter', sans-serif; color: #eee; overflow: hidden; 
+        }
+        #canvas-container {
+            flex-grow: 1;
+            position: relative;
+            background: linear-gradient(270deg, #02040a, #050a14, #081220);
+            background-size: 400% 400%;
+            animation: undulate 45s ease-in-out infinite;
+        }
+        @keyframes undulate {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+        #controls { 
+            width: 250px; padding: 15px; background: rgba(5, 10, 20, 0.98); 
+            border-right: 1px solid #1a2a44; z-index: 10; height: 100vh; overflow-y: auto; 
+        }
+        .control-group { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid #1a2a44; }
+        label { display: block; margin-bottom: 4px; font-size: 0.6rem; font-weight: bold; text-transform: uppercase; color: #55aaff; letter-spacing: 1px; }
+        input[type=range] { width: 100%; accent-color: #55aaff; cursor: pointer; }
+        .val-num { float: right; color: #ffcc00; font-family: monospace; font-size: 0.75rem; }
+        button { 
+            background: #1a4488; color: #fff; border: 1px solid #55aaff; 
+            padding: 8px 15px; width: 60%; cursor: pointer; font-weight: bold; 
+            border-radius: 2px; text-transform: uppercase; display: block; 
+            margin: 10px auto; font-size: 0.7rem; transition: 0.2s;
+        }
+        button:hover { background: #2a5bb3; }
+        h2 { margin-top: 0; color: #ffcc00; font-size: 1.1em; letter-spacing: 2px; text-align: center; margin-bottom: 20px;}
+        .vol-label { color: #ff8855 !important; font-style: italic; }
+    </style>
+</head>
+<body>
+
+<div id="controls">
+    <h2>GLOW GARDEN</h2>
+    
+    <div class="control-group">
+        <label>Master Vol <span id="masterVal" class="val-num">80%</span></label>
+        <input type="range" id="masterVol" min="0" max="100" value="80">
+    </div>
+
+    <div class="control-group">
+        <label>Red Flowers <span id="redVal" class="val-num">3</span></label>
+        <input type="range" id="redCount" min="0" max="15" value="3">
+        <label class="vol-label">Red Vol <span id="redVolVal" class="val-num">30%</span></label>
+        <input type="range" id="redVol" min="0" max="100" value="30">
+    </div>
+    <div class="control-group">
+        <label>Green Flowers <span id="greenVal" class="val-num">3</span></label>
+        <input type="range" id="greenCount" min="0" max="15" value="3">
+        <label class="vol-label">Green Vol <span id="greenVolVal" class="val-num">30%</span></label>
+        <input type="range" id="greenVol" min="0" max="100" value="30">
+    </div>
+    <div class="control-group">
+        <label>Yellow Flowers <span id="yellowVal" class="val-num">3</span></label>
+        <input type="range" id="yellowCount" min="0" max="15" value="3">
+        <label class="vol-label">Yellow Vol <span id="yellowVolVal" class="val-num">30%</span></label>
+        <input type="range" id="yellowVol" min="0" max="100" value="30">
+    </div>
+
+    <div class="control-group">
+        <label>Bee Population <span id="beeVal" class="val-num">15</span></label>
+        <input type="range" id="beeCount" min="1" max="60" value="15">
+    </div>
+    <div class="control-group">
+        <label>Bee Speed <span id="speedVal" class="val-num">3.0</span></label>
+        <input type="range" id="beeSpeed" min="1" max="10" step="0.5" value="3">
+    </div>
+    <div class="control-group">
+        <label>Reverb Space <span id="revVal" class="val-num">20%</span></label>
+        <input type="range" id="reverbMix" min="0" max="40" value="20">
+    </div>
+    <div class="control-group">
+        <label>Visual Decay <span id="trailVal" class="val-num">1%</span></label>
+        <input type="range" id="trailAlpha" min="1" max="100" value="1">
+    </div>
+
+    <button id="startBtn">BEGIN</button>
+</div>
+
+<div id="canvas-container"></div>
+
+<script>
+let bees = []; let flowers = []; let blades = []; let synths = {};
+let panner, reverb, masterGain, ambiance;
+let draggingFlower = null; let pg;
+
+const generalScales = [['C3', 'D3', 'F3', 'G3', 'A3'], ['C4', 'D4', 'F4', 'G4', 'A4'], ['C5', 'D5', 'F5', 'G5', 'A5']];
+const marimbaScales = [['D4', 'E4', 'G4', 'A4', 'B4'], ['D5', 'E5', 'G5', 'A5', 'B5'], ['D6', 'E6', 'G6', 'A6', 'B6']];
+
+function setup() {
+    let canvas = createCanvas(windowWidth - 250, windowHeight);
+    canvas.parent('canvas-container');
+    pg = createGraphics(width, height);
+    pg.clear();
+
+    masterGain = new Tone.Gain(0.8).toDestination();
+    reverb = new Tone.Reverb({ decay: 7, wet: 0.2 }).connect(masterGain);
+    panner = new Tone.Panner(0).connect(reverb);
+    
+    // Each synth type gets its own gain node for independent volume control
+    synths.redGain = new Tone.Gain(0.3).connect(panner);
+    synths.greenGain = new Tone.Gain(0.3).connect(panner);
+    synths.yellowGain = new Tone.Gain(0.3).connect(panner);
+
+    synths.red = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "triangle" }, envelope: { attack: 0.005, decay: 0.4, sustain: 0, release: 1.2 }}).connect(synths.redGain);
+    synths.green = new Tone.PolySynth(Tone.FMSynth, { modulationIndex: 12, envelope: { attack: 0.01, decay: 1.0, sustain: 0, release: 2.0 }}).connect(synths.greenGain);
+    synths.yellow = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "sine" }, envelope: { attack: 0.02, decay: 0.25, sustain: 0, release: 0.3 }}).connect(synths.yellowGain);
+
+    ambiance = new Ambiance();
+
+    for(let i=0; i<width; i+=12) {
+        blades.push(new GrassBlade(i));
+    }
+
+    updateEntities();
+
+    document.getElementById('startBtn').onclick = async () => {
+        await Tone.start();
+        document.getElementById('startBtn').style.display = "none";
+        ambiance.start();
+    };
+}
+
+class Ambiance {
+    constructor() {
+        this.synth = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: "sine" },
+            envelope: { attack: 5, release: 5 }
+        }).connect(reverb);
+        this.synth.volume.value = -28; 
+        this.pentatonic = ['C3', 'D3', 'F3', 'G3', 'A3', 'C4'];
+    }
+
+    start() {
+        this.cycle();
+    }
+
+    cycle() {
+        let chord = [];
+        let pool = [...this.pentatonic];
+        for(let i=0; i<3; i++) {
+            let idx = floor(random(pool.length));
+            chord.push(pool.splice(idx, 1)[0]);
+        }
+        
+        let dur = random(8, 12);
+        this.synth.triggerAttackRelease(chord, dur);
+        
+        Tone.Transport.scheduleOnce(() => {
+            this.cycle();
+        }, `+${dur + random(3, 6)}`);
+        
+        if (Tone.Transport.state !== 'started') Tone.Transport.start();
+    }
+}
+
+class GrassBlade {
+    constructor(x) {
+        this.x = x;
+        this.h = random(50, 100);
+        this.angle = 0;
+        this.off = random(1000);
+    }
+    show() {
+        this.angle = map(noise(this.off + frameCount * 0.005), 0, 1, -0.3, 0.3);
+        push();
+        translate(this.x, height);
+        stroke(5, 20, 10, 150);
+        strokeWeight(2);
+        let tipX = sin(this.angle) * this.h;
+        let tipY = -cos(this.angle) * this.h;
+        line(0, 0, tipX, tipY);
+        pop();
+    }
+}
+
+function updateEntities() {
+    const red = parseInt(document.getElementById('redCount').value);
+    const green = parseInt(document.getElementById('greenCount').value);
+    const yellow = parseInt(document.getElementById('yellowCount').value);
+    
+    const redV = parseInt(document.getElementById('redVol').value);
+    const greenV = parseInt(document.getElementById('greenVol').value);
+    const yellowV = parseInt(document.getElementById('yellowVol').value);
+
+    const beeC = parseInt(document.getElementById('beeCount').value);
+    const speed = document.getElementById('beeSpeed').value;
+    const rev = document.getElementById('reverbMix').value;
+    const trail = document.getElementById('trailAlpha').value;
+    const master = document.getElementById('masterVol').value;
+
+    document.getElementById('redVal').innerText = red;
+    document.getElementById('greenVal').innerText = green;
+    document.getElementById('yellowVal').innerText = yellow;
+    
+    document.getElementById('redVolVal').innerText = redV + "%";
+    document.getElementById('greenVolVal').innerText = greenV + "%";
+    document.getElementById('yellowVolVal').innerText = yellowV + "%";
+
+    document.getElementById('beeVal').innerText = beeC;
+    document.getElementById('speedVal').innerText = parseFloat(speed).toFixed(1);
+    document.getElementById('revVal').innerText = rev + "%";
+    document.getElementById('trailVal').innerText = trail + "%";
+    document.getElementById('masterVal').innerText = master + "%";
+
+    // Update individual synth gains
+    if(synths.redGain) synths.redGain.gain.rampTo(redV/100, 0.1);
+    if(synths.greenGain) synths.greenGain.gain.rampTo(greenV/100, 0.1);
+    if(synths.yellowGain) synths.yellowGain.gain.rampTo(yellowV/100, 0.1);
+
+    const counts = { red, green, yellow };
+    ['red', 'green', 'yellow'].forEach(type => {
+        let currentOfType = flowers.filter(f => f.type === type);
+        if (currentOfType.length < counts[type]) {
+            flowers.push(new Flower(random(width), random(height), type));
+        } else if (currentOfType.length > counts[type]) {
+            let idx = flowers.findIndex(f => f.type === type);
+            flowers.splice(idx, 1);
+        }
+    });
+
+    while(bees.length < beeC) bees.push(new Bee());
+    while(bees.length > beeC) bees.pop();
+}
+
+class Flower {
+    constructor(x, y, type) {
+        this.pos = createVector(x, y); this.type = type;
+        const colorMap = { 
+            red: color(255, 80, 80), 
+            green: color(80, 255, 150), 
+            yellow: color(255, 220, 80) 
+        };
+        this.color = colorMap[type]; this.phase = random(TWO_PI); this.petalScale = 1.0;
+    }
+    update() { this.phase += 0.02; this.petalScale = map(sin(this.phase), -1, 1, 0.7, 1.2); }
+    getScale() {
+        const pool = (this.type === 'yellow') ? marimbaScales : generalScales;
+        let idx = floor(map(this.pos.y, height, 0, 0, pool.length));
+        return pool[constrain(idx, 0, pool.length - 1)];
+    }
+    show(ctx) {
+        ctx.push();
+        ctx.translate(this.pos.x, this.pos.y);
+        ctx.noStroke();
+        ctx.drawingContext.shadowBlur = 25;
+        ctx.drawingContext.shadowColor = this.color;
+        for (let i = 0; i < 5; i++) {
+            let angle = TWO_PI / 5 * i;
+            let px = cos(angle) * (25 * this.petalScale);
+            let py = sin(angle) * (25 * this.petalScale);
+            ctx.fill(this.color);
+            ctx.ellipse(px, py, 26 * this.petalScale);
+        }
+        ctx.drawingContext.shadowBlur = 15;
+        ctx.drawingContext.shadowColor = 'white';
+        ctx.fill(255, 240, 180);
+        ctx.ellipse(0, 0, 16); 
+        ctx.drawingContext.shadowBlur = 0;
+        ctx.pop();
+    }
+    getPetalAt(beeX, beeY) {
+        for (let i = 0; i < 5; i++) {
+            let angle = TWO_PI / 5 * i;
+            let px = this.pos.x + (cos(angle) * 25 * this.petalScale);
+            let py = this.pos.y + (sin(angle) * 25 * this.petalScale);
+            if (dist(beeX, beeY, px, py) < 18 * this.petalScale) return i;
+        }
+        return -1;
+    }
+}
+
+class Bee {
+    constructor() {
+        this.pos = createVector(random(width), random(height));
+        this.vel = p5.Vector.random2D(); this.acc = createVector();
+        this.satiated = 0; this.feeding = 0; this.size = 14; 
+    }
+    applyBehaviors() {
+        const speedVal = parseFloat(document.getElementById('beeSpeed').value);
+        if (this.feeding > 0) {
+            this.vel.mult(0.75); this.feeding--;
+            if (this.feeding === 0) { this.satiated = 100; this.vel = p5.Vector.random2D().mult(speedVal * 2.2); }
+            return;
+        }
+        let flower = this.findClosestFlower();
+        if (flower && this.satiated <= 0) {
+            let steer = this.seek(flower.pos, speedVal);
+            this.applyForce(steer);
+            let petalIdx = flower.getPetalAt(this.pos.x, this.pos.y);
+            if (petalIdx !== -1) { this.playTone(flower, petalIdx); this.feeding = 60; }
+        } else {
+            this.applyForce(p5.Vector.random2D().mult(0.18));
+            if (this.satiated > 0) this.satiated--;
+        }
+    }
+    seek(target, speed) {
+        let desired = p5.Vector.sub(target, this.pos).setMag(speed);
+        return p5.Vector.sub(desired, this.vel).limit(0.25);
+    }
+    applyForce(force) { this.acc.add(force); }
+    update() {
+        this.vel.add(this.acc); this.pos.add(this.vel); this.acc.mult(0);
+        if (this.pos.x < 0) this.pos.x = width; if (this.pos.x > width) this.pos.x = 0;
+        if (this.pos.y < 0) this.pos.y = height; if (this.pos.y > height) this.pos.y = 0;
+    }
+    playTone(flower, idx) {
+        if (Tone.context.state !== 'running') return;
+        panner.pan.rampTo(map(this.pos.x, 0, width, -1, 1), 0.05);
+        synths[flower.type].triggerAttackRelease(flower.getScale()[idx], "8n", undefined, Tone.dbToGain(map(flower.petalScale, 0.7, 1.2, -18, -2)));
+    }
+    show(ctx) {
+        ctx.push(); ctx.translate(this.pos.x, this.pos.y); ctx.rotate(this.vel.heading());
+        ctx.drawingContext.shadowBlur = 15;
+        ctx.drawingContext.shadowColor = 'rgba(240, 200, 50, 0.8)';
+        ctx.fill(255, 230, 100); ctx.stroke(0); ctx.ellipse(0, 0, this.size, this.size * 0.7);
+        ctx.noStroke(); ctx.fill(0); ctx.rect(-1, -this.size*0.3, 2, this.size*0.6);
+        if (this.feeding > 0 || frameCount % 6 < 3) {
+            ctx.drawingContext.shadowBlur = 10;
+            ctx.drawingContext.shadowColor = 'white';
+            ctx.fill(255, 255, 255, 200); 
+            ctx.ellipse(0, -this.size*0.4, this.size*0.6, this.size*0.3); 
+            ctx.ellipse(0, this.size*0.4, this.size*0.6, this.size*0.3);
+        }
+        ctx.pop();
+    }
+    findClosestFlower() {
+        let closest = null; let d = 400;
+        for (let f of flowers) {
+            let distTo = dist(this.pos.x, this.pos.y, f.pos.x, f.pos.y);
+            if (distTo < d) { d = distTo; closest = f; }
+        }
+        return closest;
+    }
+}
+
+function draw() {
+    clear();
+    let trail = parseInt(document.getElementById('trailAlpha').value);
+    pg.background(0, 0, 0, map(trail, 1, 100, 25, 0) * 4); 
+    
+    masterGain.gain.rampTo(document.getElementById('masterVol').value / 100, 0.1);
+    reverb.wet.value = document.getElementById('reverbMix').value / 100;
+
+    blades.forEach(b => b.show());
+    flowers.forEach(f => { f.update(); f.show(pg); });
+    bees.forEach(b => { b.applyBehaviors(); b.update(); b.show(pg); });
+    image(pg, 0, 0);
+}
+
+function mousePressed() {
+    for (let f of flowers) { if (dist(mouseX, mouseY, f.pos.x, f.pos.y) < 60) { draggingFlower = f; break; } }
+}
+function mouseDragged() { if (draggingFlower) draggingFlower.pos.set(mouseX, mouseY); }
+function mouseReleased() { draggingFlower = null; }
+function windowResized() { 
+    resizeCanvas(windowWidth - 250, windowHeight); 
+    pg.resizeCanvas(width, height); 
+    blades = [];
+    for(let i=0; i<width; i+=12) blades.push(new GrassBlade(i));
+}
+
+['redCount', 'greenCount', 'yellowCount', 'redVol', 'greenVol', 'yellowVol', 'beeCount', 'beeSpeed', 'reverbMix', 'trailAlpha', 'masterVol'].forEach(id => {
+    document.getElementById(id).oninput = updateEntities;
+});
+</script>
+</body>
+</html>
